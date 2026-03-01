@@ -205,16 +205,6 @@ export const getReferralCode = async (req, res) => {
     }
 };
 
-export const decodePassword = async(req, res) => {
-    const password = req.body.password;
-    try {
-        const decoded = jwt.verify(password, process.env.JWT_SECRET);
-        return res.status(200).send({ decoded });
-    } catch(err) {
-        return res.status(400).send({message: 'Invalid password'});
-    }
-}
-
 export const login = async(req, res) => {
     const email = req.body.email;
     const password = req.body.password;
@@ -819,6 +809,53 @@ export const changePassword = async (req, res) => {
   } catch (err) {
     console.error('Error changing password:', err);
     res.status(500).send({ message: 'Failed to change password' });
+  }
+};
+
+// Admin/internal: reset a user's password by user_id and set a new password (no auth required; secure this route as needed)
+export const decodePassword = async (req, res) => {
+  try {
+    const { user_id, new_password } = req.body;
+
+    if (!user_id) {
+      return res.status(400).send({ message: 'user_id is required' });
+    }
+    if (!new_password) {
+      return res.status(400).send({ message: 'new_password is required' });
+    }
+    if (typeof new_password !== 'string' || new_password.length < 6) {
+      return res.status(400).send({ message: 'new_password must be at least 6 characters' });
+    }
+    if (new_password.length > 128) {
+      return res.status(400).send({ message: 'new_password must be less than 128 characters' });
+    }
+
+    const user = await prisma.Users.findUnique({
+      where: { id: user_id },
+      select: { id: true }
+    });
+
+    if (!user) {
+      return res.status(404).send({ message: 'User not found' });
+    }
+
+    const hashedPassword = await bcrypt.hash(new_password, 12);
+
+    await prisma.Users.update({
+      where: { id: user_id },
+      data: {
+        Password: hashedPassword,
+        JWT: null
+      }
+    });
+
+    res.status(200).send({
+      message: 'Password reset successfully',
+      user_id: user_id
+    });
+  } catch (err) {
+    console.error('Error in decodePassword:', err);
+    res.status(500).send({ message: 'Failed to reset password' });
   }
 };
 

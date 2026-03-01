@@ -1,5 +1,6 @@
 import prisma from '../prisma/prisma.js';
 import * as pushNotificationService from './pushNotificationService.js';
+import { isTeamLeadForGameConsole } from './teamService.js';
 
 /**
  * Create a new challenge
@@ -97,8 +98,31 @@ export const createChallenge = async (req, res) => {
         });
       }
     } else {
-      // Open challenge - no specific opponent
+      // Open challenge - only team leads can open
+      const isLead = await isTeamLeadForGameConsole(challengerId, game, console);
+      if (!isLead) {
+        return res.status(403).json({
+          error: 'Only team leads can open challenges for this game/console. Create a team first.'
+        });
+      }
       status = 'open';
+    }
+
+    // Optional: validate teamId and set on challenge
+    let teamIdToSet = null;
+    const { teamId } = req.body;
+    if (teamId != null && teamId !== '') {
+      const team = await prisma.Teams.findUnique({
+        where: { id: parseInt(teamId) },
+        select: { id: true, LeadUserId: true, Game: true, Console: true }
+      });
+      if (!team || team.LeadUserId !== challengerId || team.Game !== game) {
+        return res.status(400).json({ error: 'Invalid teamId or team does not match game/lead.' });
+      }
+      if (console != null && team.Console !== parseInt(console)) {
+        return res.status(400).json({ error: 'Team console does not match challenge console.' });
+      }
+      teamIdToSet = team.id;
     }
 
     // Set expiration to 7 days from now
@@ -118,7 +142,8 @@ export const createChallenge = async (req, res) => {
           Console: console || null,
           Wager: wagerAmount,
           ExpiresAt: expiresAt,
-          Status: status
+          Status: status,
+          ...(teamIdToSet != null ? { TeamId: teamIdToSet } : {})
         },
         include: {
           Users_Challenges_ChallengerIdToUsers: {
@@ -625,9 +650,19 @@ export const acceptChallenge = async (req, res) => {
         });
       }
 
-      // Open challenge: any user can accept (except the challenger) - creates a request
+      // Open challenge: only team leads can create a request to accept
       if (challenge.ChallengerId === parseInt(userId)) {
         return res.status(400).json({ error: 'Cannot accept your own open challenge' });
+      }
+      const isLead = await isTeamLeadForGameConsole(
+        parseInt(userId),
+        challenge.Game,
+        challenge.Console
+      );
+      if (!isLead) {
+        return res.status(403).json({
+          error: 'Only team leads can accept open challenges for this game/console.'
+        });
       }
 
       // Get the challenged user info for notifications and wallet validation
