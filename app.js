@@ -183,11 +183,13 @@ app.put('/badges/:id', badgeController.updateBadge);
 app.delete('/badges/:id', badgeController.deleteBadge);
 app.post('/badges/earn', badgeController.earnBadge);
 
-// Team endpoints
+// Team endpoints (order matters: more specific routes first)
 app.post('/teams', geofence, userService.authenticateToken, teamService.createTeam);
 app.get('/teams/user/:userId', geofence, userService.authenticateToken, teamService.listTeamsForUser);
+app.get('/teams/invites/pending', geofence, userService.authenticateToken, teamService.listPendingInvites);
 app.get('/teams/:teamId', geofence, userService.authenticateToken, teamService.getTeam);
 app.post('/teams/:teamId/invite', geofence, userService.authenticateToken, teamService.inviteMember);
+app.delete('/teams/:teamId/members/:userId', geofence, userService.authenticateToken, teamService.removeMember);
 app.post('/teams/invites/:teamMemberId/accept', geofence, userService.authenticateToken, teamService.acceptInvite);
 app.post('/teams/invites/:teamMemberId/decline', geofence, userService.authenticateToken, teamService.declineInvite);
 app.delete('/teams/:teamId/leave', geofence, userService.authenticateToken, teamService.leaveTeam);

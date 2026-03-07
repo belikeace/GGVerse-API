@@ -2,6 +2,7 @@ import prisma from '../prisma/prisma.js';
 import jwt from 'jsonwebtoken';
 import * as emailService from './emailService.js';
 import { SimpleRankingService } from './simpleRankingService.js';
+import { getWinnerPayoutSplit } from './teamChallengePayouts.js';
 
 // Discord API configuration
 const DISCORD_API_BASE = 'https://discord.com/api/v10';
@@ -527,14 +528,14 @@ export const handleDiscordVerification = async (req, res) => {
     }
 
     // Find the challenge by challengeId or discordThreadId
-    let challenge =  await prisma.Challenges.findFirst({
-      where: { DiscordThreadId: discordThreadId }
+    const challenge = await prisma.Challenges.findFirst({
+      where: { DiscordThreadId: discordThreadId },
+      include: { Teams: true }
     });
 
-
     if (!challenge) {
-      return res.status(404).send({ 
-        message: 'Challenge not found. Please provide challengeId or discordThreadId.' 
+      return res.status(404).send({
+        message: 'Challenge not found. Please provide challengeId or discordThreadId.'
       });
     }
 
@@ -543,19 +544,49 @@ export const handleDiscordVerification = async (req, res) => {
       (challenge.ChallengerId !== winner.id && challenge.ChallengerId !== loser.id) ||
       (challenge.ChallengedId !== winner.id && challenge.ChallengedId !== loser.id)
     ) {
-      return res.status(400).send({ 
-        message: 'Discord IDs do not match the challenge participants' 
+      return res.status(400).send({
+        message: 'Discord IDs do not match the challenge participants'
       });
     }
+
+    const wagerAmount = Number(challenge.Wager) || 0;
+    const pot = wagerAmount * 2;
+
+    // Team challenge: distribute pot and earnings evenly across winning side's members
+    let winnerUserIds = [winner.id];
+    if (challenge.TeamId != null) {
+      const isChallengerSideWon = winner.id === challenge.ChallengerId;
+      // Challenged team is not stored on Challenges, so we only split for challenger team
+      if (isChallengerSideWon) {
+        const teamIdToUse = challenge.TeamId;
+        const members = await prisma.TeamMember.findMany({
+          where: {
+            TeamId: teamIdToUse,
+            Status: 'accepted'
+          },
+          select: { UserId: true }
+        });
+        const leadId = challenge.Teams?.LeadUserId;
+        winnerUserIds = members.map((m) => m.UserId);
+        if (leadId != null && !winnerUserIds.includes(leadId)) {
+          winnerUserIds = [leadId, ...winnerUserIds];
+        }
+        if (winnerUserIds.length === 0) {
+          winnerUserIds = [winner.id];
+        }
+      }
+    }
+
+    const payouts = getWinnerPayoutSplit(pot, wagerAmount, winnerUserIds);
 
     // Create match history record
     const matchHistory = await prisma.Match_History.create({
       data: {
         Game: gameRecord.id,
-        P1: winner.id, // WinnerID
-        P2: loser.id, // LoserID
-        Status: 2, // Completed
-        Result: true, // To be deleted, default true
+        P1: winner.id,
+        P2: loser.id,
+        Status: 2,
+        Result: true,
         BetAmount: challenge.Wager || null
       }
     });
@@ -566,27 +597,26 @@ export const handleDiscordVerification = async (req, res) => {
       data: { Status: 'completed' }
     });
 
-    // Award the pot (wager * 2) to the winner
-    // Both players already lost their wager when the challenge was accepted
-    await prisma.Users.update({
-      where: { id: winner.id },
-      data: { Wallet: { increment: challenge.Wager*2 } }
-    });
+    // Award share of pot and earnings to each winning team member (or single winner)
+    for (const { userId, walletIncrement, earningsIncrement } of payouts) {
+      await prisma.Users.update({
+        where: { id: userId },
+        data: {
+          Wallet: { increment: walletIncrement },
+          Earnings: { increment: earningsIncrement }
+        }
+      });
+    }
 
-    // Update Earnings field for lifetime tracking
-    await prisma.Users.update({
-      where: { id: winner.id },
-      data: { Earnings: { increment: challenge.Wager } }
-    });
-
-    // Recalculate ranks for both players
+    // Recalculate ranks for winner(s) and loser
     try {
       const rankingService = new SimpleRankingService();
-      await rankingService.updateUserRank(winner.id);
+      for (const uid of winnerUserIds) {
+        await rankingService.updateUserRank(uid);
+      }
       await rankingService.updateUserRank(loser.id);
     } catch (rankError) {
       console.error('Error updating ranks after match:', rankError);
-      // Don't fail the request if rank update fails
     }
 
     res.status(200).send({

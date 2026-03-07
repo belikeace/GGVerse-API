@@ -6,6 +6,9 @@
   "type": "module",
   "scripts": {
     "test": "echo \"Error: no test specified\" && exit 1",
+    "test:teams-plans": "node tests/teams-plans.smoke.js",
+    "test:teams-challenges": "node tests/teams-and-challenges.smoke.js",
+    "test:team-payouts": "node tests/team-challenge-payouts.test.js",
     "build": "prisma generate",
     "postinstall": "prisma generate"
   },

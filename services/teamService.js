@@ -227,6 +227,39 @@ export const declineInvite = async (req, res) => {
 };
 
 /**
+ * List pending team invites for the current user (as invitee).
+ */
+export const listPendingInvites = async (req, res) => {
+  try {
+    const userId = req.user?.id;
+    if (!userId) return res.status(400).json({ error: 'Missing auth.' });
+
+    const pending = await prisma.TeamMember.findMany({
+      where: { UserId: parseInt(userId), Status: 'pending' },
+      include: {
+        Teams: {
+          include: {
+            Users: { select: { id: true, Username: true, Avatar: true } }
+          }
+        },
+        Users: { select: { id: true, Username: true, Avatar: true } }
+      }
+    });
+
+    const pendingInvites = pending.map((m) => ({
+      teamMember: m,
+      team: m.Teams,
+      lead: m.Teams?.Users
+    }));
+
+    res.status(200).json({ success: true, pendingInvites });
+  } catch (error) {
+    console.error('Error listing pending invites:', error);
+    res.status(500).json({ error: 'Internal server error' });
+  }
+};
+
+/**
  * List teams for a user: teams they lead or have accepted membership in.
  */
 export const listTeamsForUser = async (req, res) => {
@@ -296,6 +329,44 @@ export const getTeam = async (req, res) => {
     res.status(200).json({ message: 'Team fetched successfully', success: true, team });
   } catch (error) {
     console.error('Error fetching team:', error);
+    res.status(500).json({ error: 'Internal server error' });
+  }
+};
+
+/**
+ * Remove a member from the team. Only the team lead can remove members.
+ */
+export const removeMember = async (req, res) => {
+  try {
+    const { teamId, userId } = req.params;
+    const leadUserId = req.user?.id;
+
+    if (!leadUserId) return res.status(400).json({ error: 'Missing auth.' });
+
+    const team = await prisma.Teams.findUnique({
+      where: { id: parseInt(teamId) },
+      include: { TeamMember: true }
+    });
+    if (!team) return res.status(404).json({ error: 'Team not found' });
+    if (team.LeadUserId !== parseInt(leadUserId)) {
+      return res.status(403).json({ error: 'Only the team lead can remove members.' });
+    }
+    if (parseInt(userId) === team.LeadUserId) {
+      return res.status(400).json({ error: 'Cannot remove the team lead.' });
+    }
+
+    const membership = await prisma.TeamMember.findFirst({
+      where: { TeamId: parseInt(teamId), UserId: parseInt(userId) }
+    });
+    if (!membership) return res.status(404).json({ error: 'Member not found.' });
+    if (membership.Status !== 'accepted') {
+      return res.status(400).json({ error: 'Can only remove accepted members.' });
+    }
+
+    await prisma.TeamMember.delete({ where: { id: membership.id } });
+    res.status(200).json({ message: 'Member removed successfully', success: true });
+  } catch (error) {
+    console.error('Error removing member:', error);
     res.status(500).json({ error: 'Internal server error' });
   }
 };

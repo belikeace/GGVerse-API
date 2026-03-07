@@ -126,12 +126,16 @@ export const registerUser = async(req, res) => {
     try {
         const hashed = await bcrypt.hash(password, 12);
 
+        // Assign a unique temporary Rank to avoid unique constraint (reassignRankPositions will set 1,2,3...)
+        const maxRank = await prisma.Users.aggregate({ _max: { Rank: true } }).then((r) => r._max?.Rank ?? 0);
+        const temporaryRank = maxRank + 1;
+
         const userObj = {
             Username: username || email,
             Email: email,
             Password: hashed,
             Wallet: 20,
-            Rank: 0,        // Will be assigned position after rank calculation
+            Rank: temporaryRank,
             RankScore: 0,   // Performance score (0-1000)
             Earnings: 0,    // Initialize lifetime earnings
             Authenticated: true,
