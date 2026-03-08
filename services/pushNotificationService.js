@@ -156,3 +156,39 @@ export const sendChallengeDeclinedNotification = async (pushToken, challengedUse
   );
 };
 
+/**
+ * Send rival request notification to receiver
+ * @param {string} pushToken - Expo push token
+ * @param {string} senderUsername - Username of the user sending the rival request
+ * @returns {Promise<object>}
+ */
+export const sendRivalRequestNotification = async (pushToken, senderUsername) => {
+  return await sendPushNotification(
+    pushToken,
+    'New Rival Request! 🤝',
+    `${senderUsername} wants to be your rival!`,
+    {
+      type: 'rival_request',
+      action: 'view_requests',
+    }
+  );
+};
+
+/**
+ * Send rival request accepted notification to sender
+ * @param {string} pushToken - Expo push token
+ * @param {string} receiverUsername - Username of the user who accepted the request
+ * @returns {Promise<object>}
+ */
+export const sendRivalRequestAcceptedNotification = async (pushToken, receiverUsername) => {
+  return await sendPushNotification(
+    pushToken,
+    'Rival Request Accepted! ✅',
+    `${receiverUsername} is now your rival!`,
+    {
+      type: 'rival_accepted',
+      action: 'view_rivals',
+    }
+  );
+};
+

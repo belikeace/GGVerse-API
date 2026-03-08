@@ -16,6 +16,7 @@ import * as paynetworxService from './services/paynetworxService.js';
 import * as paymentMethodService from './services/paymentMethodService.js';
 import * as cloudinaryService from './services/cloudinaryService.js';
 import * as transactionProcessorService from './services/transactionProcessorService.js';
+import * as rivalRequestService from './services/rivalRequestService.js';
 import { extractClientIP } from './middleware/ipExtractor.js';
 import { geofence } from './middleware/geofence.js';
 import multer from 'multer';
@@ -134,10 +135,83 @@ app.delete('/user/avatar', userService.authenticateToken, userService.deleteAvat
 app.get('/users', userService.getUsers);
 app.get('/users/:id', userService.getUserById);
 
-// Rival management endpoints
+// Rival management endpoints (legacy, for backward compatibility)
 app.post('/user/rivals', geofence, userService.authenticateToken, userService.addRival);
-app.delete('/user/rivals/:rivalId', geofence, userService.authenticateToken, userService.removeRival);
-app.get('/user/rivals', geofence, userService.authenticateToken, userService.getRivals);
+app.get('/user/rivals', geofence, userService.authenticateToken, async (req, res) => {
+  const userId = req.user.id;
+  const result = await rivalRequestService.getAcceptedRivals(userId);
+  return res.status(result.success ? 200 : 400).json(result);
+});
+
+// Remove rival (bidirectional removal)
+app.delete('/user/rivals/:rivalId', geofence, userService.authenticateToken, async (req, res) => {
+  const userId = req.user.id;
+  const rivalUserId = parseInt(req.params.rivalId);
+
+  const result = await rivalRequestService.removeRival(userId, rivalUserId);
+  return res.status(result.success ? 200 : 400).json(result);
+});
+
+// Rival request endpoints
+app.post('/user/rival-requests', geofence, userService.authenticateToken, async (req, res) => {
+  const { receiverId } = req.body;
+  const senderId = req.user.id;
+
+  if (!receiverId) {
+    return res.status(400).json({ success: false, error: 'receiverId is required' });
+  }
+
+  const result = await rivalRequestService.sendRivalRequest(senderId, receiverId);
+  return res.status(result.success ? 200 : 400).json(result);
+});
+
+app.put('/user/rival-requests/:requestId/accept', geofence, userService.authenticateToken, async (req, res) => {
+  const requestId = parseInt(req.params.requestId);
+  const userId = req.user.id;
+
+  const result = await rivalRequestService.acceptRivalRequest(requestId, userId);
+  return res.status(result.success ? 200 : 400).json(result);
+});
+
+app.put('/user/rival-requests/:requestId/decline', geofence, userService.authenticateToken, async (req, res) => {
+  const requestId = parseInt(req.params.requestId);
+  const userId = req.user.id;
+
+  const result = await rivalRequestService.declineRivalRequest(requestId, userId);
+  return res.status(result.success ? 200 : 400).json(result);
+});
+
+app.delete('/user/rival-requests/:requestId/cancel', geofence, userService.authenticateToken, async (req, res) => {
+  const requestId = parseInt(req.params.requestId);
+  const userId = req.user.id;
+
+  const result = await rivalRequestService.cancelRivalRequest(requestId, userId);
+  return res.status(result.success ? 200 : 400).json(result);
+});
+
+app.get('/user/rival-requests/received', geofence, userService.authenticateToken, async (req, res) => {
+  const userId = req.user.id;
+  const status = req.query.status || 'pending';
+
+  const result = await rivalRequestService.getReceivedRivalRequests(userId, status);
+  return res.status(result.success ? 200 : 400).json(result);
+});
+
+app.get('/user/rival-requests/sent', geofence, userService.authenticateToken, async (req, res) => {
+  const userId = req.user.id;
+  const status = req.query.status || 'pending';
+
+  const result = await rivalRequestService.getSentRivalRequests(userId, status);
+  return res.status(result.success ? 200 : 400).json(result);
+});
+
+app.get('/user/rival-requests/status/:userId', geofence, userService.authenticateToken, async (req, res) => {
+  const currentUserId = req.user.id;
+  const otherUserId = parseInt(req.params.userId);
+
+  const result = await rivalRequestService.getRivalStatus(currentUserId, otherUserId);
+  return res.status(result.success ? 200 : 400).json(result);
+});
 
 // Game management endpoints
 app.post('/user/games', geofence, userService.authenticateToken, userService.addGame);
