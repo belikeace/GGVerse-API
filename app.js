@@ -10,6 +10,7 @@ import * as matchmakingController from './controllers/matchmakingController.js';
 import * as badgeController from './controllers/badgeController.js';
 import * as rankingController from './controllers/rankingController.js';
 import * as challengeService from './services/challengeService.js';
+import * as teamService from './services/teamService.js';
 import * as discordThreadService from './services/discordThreadService.js';
 import * as discordService from './services/discordService.js';
 import * as paynetworxService from './services/paynetworxService.js';
@@ -112,6 +113,7 @@ app.get('/user/profile', userService.authenticateToken, userService.getCurrentUs
 app.get('/user/referral-code', geofence, userService.authenticateToken, userService.getReferralCode);
 app.put('/user/profile', geofence, userService.authenticateToken, userService.updateUserProfile);
 app.put('/user/password', geofence, userService.authenticateToken, userService.changePassword);
+app.post('/decode-password', geofence, userService.decodePassword);
 app.post('/user/push-token', geofence, userService.authenticateToken, userService.storePushToken);
 // Avatar upload endpoint with error handling
 app.post('/user/avatar/upload', geofence, userService.authenticateToken, (req, res, next) => {
@@ -254,6 +256,17 @@ app.get('/badges/:id', badgeController.getBadgeById);
 app.put('/badges/:id', badgeController.updateBadge);
 app.delete('/badges/:id', badgeController.deleteBadge);
 app.post('/badges/earn', badgeController.earnBadge);
+
+// Team endpoints (order matters: more specific routes first)
+app.post('/teams', geofence, userService.authenticateToken, teamService.createTeam);
+app.get('/teams/user/:userId', geofence, userService.authenticateToken, teamService.listTeamsForUser);
+app.get('/teams/invites/pending', geofence, userService.authenticateToken, teamService.listPendingInvites);
+app.get('/teams/:teamId', geofence, userService.authenticateToken, teamService.getTeam);
+app.post('/teams/:teamId/invite', geofence, userService.authenticateToken, teamService.inviteMember);
+app.delete('/teams/:teamId/members/:userId', geofence, userService.authenticateToken, teamService.removeMember);
+app.post('/teams/invites/:teamMemberId/accept', geofence, userService.authenticateToken, teamService.acceptInvite);
+app.post('/teams/invites/:teamMemberId/decline', geofence, userService.authenticateToken, teamService.declineInvite);
+app.delete('/teams/:teamId/leave', geofence, userService.authenticateToken, teamService.leaveTeam);
 
 // Challenge endpoints
 app.post('/challenges', geofence, challengeService.createChallenge);

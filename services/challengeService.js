@@ -1,5 +1,7 @@
 import prisma from '../prisma/prisma.js';
 import * as pushNotificationService from './pushNotificationService.js';
+import { isTeamLeadForGameConsole } from './teamService.js';
+import { getChallengerWagerSplit } from './teamChallengePayouts.js';
 
 /**
  * Create a new challenge
@@ -40,8 +42,12 @@ export const createChallenge = async (req, res) => {
       });
     }
 
-    // Validate wallet has sufficient balance for wager
-    if (challenger.Wallet < wager) {
+    // Validate wallet: for team challenges we validate all members later; for non-team, challenger must cover full wager
+    const wagerAmountNum = parseFloat(wager);
+    if (wagerAmountNum <= 0 || isNaN(wagerAmountNum)) {
+      return res.status(400).json({ error: 'Invalid wager amount' });
+    }
+    if (!req.body.teamId && challenger.Wallet < wagerAmountNum) {
       return res.status(400).json({
         error: 'Insufficient Balance. Please credit into your account to increase your wager limit'
       });
@@ -97,8 +103,31 @@ export const createChallenge = async (req, res) => {
         });
       }
     } else {
-      // Open challenge - no specific opponent
+      // Open challenge - only team leads can open
+      const isLead = await isTeamLeadForGameConsole(challengerId, game, console);
+      if (!isLead) {
+        return res.status(403).json({
+          error: 'Only team leads can open challenges for this game/console. Create a team first.'
+        });
+      }
       status = 'open';
+    }
+
+    // Optional: validate teamId and set on challenge
+    let teamIdToSet = null;
+    const { teamId } = req.body;
+    if (teamId != null && teamId !== '') {
+      const team = await prisma.Teams.findUnique({
+        where: { id: parseInt(teamId) },
+        select: { id: true, LeadUserId: true, Game: true, Console: true }
+      });
+      if (!team || team.LeadUserId !== challengerId || team.Game !== game) {
+        return res.status(400).json({ error: 'Invalid teamId or team does not match game/lead.' });
+      }
+      if (console != null && team.Console !== parseInt(console)) {
+        return res.status(400).json({ error: 'Team console does not match challenge console.' });
+      }
+      teamIdToSet = team.id;
     }
 
     // Set expiration to 7 days from now
@@ -106,6 +135,39 @@ export const createChallenge = async (req, res) => {
     expiresAt.setDate(expiresAt.getDate() + 7);
 
     const wagerAmount = parseFloat(wager);
+
+    // For team challenges: resolve challenger-side member list and validate each can pay their share
+    let challengerSideUserIds = [challengerId];
+    if (teamIdToSet != null) {
+      const team = await prisma.Teams.findUnique({
+        where: { id: teamIdToSet },
+        select: { LeadUserId: true }
+      });
+      const members = await prisma.TeamMember.findMany({
+        where: { TeamId: teamIdToSet, Status: 'accepted' },
+        select: { UserId: true }
+      });
+      challengerSideUserIds = members.map((m) => m.UserId);
+      if (team?.LeadUserId != null && !challengerSideUserIds.includes(team.LeadUserId)) {
+        challengerSideUserIds = [team.LeadUserId, ...challengerSideUserIds];
+      }
+      if (challengerSideUserIds.length === 0) {
+        challengerSideUserIds = [challengerId];
+      }
+      const count = challengerSideUserIds.length;
+      const amountPerMember = wagerAmount / count;
+      const wallets = await prisma.Users.findMany({
+        where: { id: { in: challengerSideUserIds } },
+        select: { id: true, Wallet: true }
+      });
+      for (const u of wallets) {
+        if (u.Wallet < amountPerMember) {
+          return res.status(400).json({
+            error: 'One or more team members have insufficient balance for their share of the wager.'
+          });
+        }
+      }
+    }
 
     // Create challenge and deduct wallet in a transaction to ensure atomicity
     const challenge = await prisma.$transaction(async (tx) => {
@@ -118,7 +180,8 @@ export const createChallenge = async (req, res) => {
           Console: console || null,
           Wager: wagerAmount,
           ExpiresAt: expiresAt,
-          Status: status
+          Status: status,
+          ...(teamIdToSet != null ? { TeamId: teamIdToSet } : {})
         },
         include: {
           Users_Challenges_ChallengerIdToUsers: {
@@ -140,11 +203,13 @@ export const createChallenge = async (req, res) => {
         }
       });
 
-      // Deduct wager from challenger when challenge is created
-      await tx.Users.update({
-        where: { id: challengerId },
-        data: { Wallet: { decrement: wagerAmount } }
-      });
+      const wagerSplits = getChallengerWagerSplit(wagerAmount, challengerSideUserIds);
+      for (const { userId, amount } of wagerSplits) {
+        await tx.Users.update({
+          where: { id: userId },
+          data: { Wallet: { decrement: amount } }
+        });
+      }
 
       return newChallenge;
     });
@@ -625,9 +690,19 @@ export const acceptChallenge = async (req, res) => {
         });
       }
 
-      // Open challenge: any user can accept (except the challenger) - creates a request
+      // Open challenge: only team leads can create a request to accept
       if (challenge.ChallengerId === parseInt(userId)) {
         return res.status(400).json({ error: 'Cannot accept your own open challenge' });
+      }
+      const isLead = await isTeamLeadForGameConsole(
+        parseInt(userId),
+        challenge.Game,
+        challenge.Console
+      );
+      if (!isLead) {
+        return res.status(403).json({
+          error: 'Only team leads can accept open challenges for this game/console.'
+        });
       }
 
       // Get the challenged user info for notifications and wallet validation

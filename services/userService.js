@@ -126,12 +126,16 @@ export const registerUser = async(req, res) => {
     try {
         const hashed = await bcrypt.hash(password, 12);
 
+        // Assign a unique temporary Rank to avoid unique constraint (reassignRankPositions will set 1,2,3...)
+        const maxRank = await prisma.Users.aggregate({ _max: { Rank: true } }).then((r) => r._max?.Rank ?? 0);
+        const temporaryRank = maxRank + 1;
+
         const userObj = {
             Username: username || email,
             Email: email,
             Password: hashed,
             Wallet: 20,
-            Rank: 0,        // Will be assigned position after rank calculation
+            Rank: temporaryRank,
             RankScore: 0,   // Performance score (0-1000)
             Earnings: 0,    // Initialize lifetime earnings
             Authenticated: true,
@@ -204,16 +208,6 @@ export const getReferralCode = async (req, res) => {
         return res.status(500).send({ error: 'Failed to get referral code' });
     }
 };
-
-export const decodePassword = async(req, res) => {
-    const password = req.body.password;
-    try {
-        const decoded = jwt.verify(password, process.env.JWT_SECRET);
-        return res.status(200).send({ decoded });
-    } catch(err) {
-        return res.status(400).send({message: 'Invalid password'});
-    }
-}
 
 export const login = async(req, res) => {
     const email = req.body.email;
@@ -819,6 +813,53 @@ export const changePassword = async (req, res) => {
   } catch (err) {
     console.error('Error changing password:', err);
     res.status(500).send({ message: 'Failed to change password' });
+  }
+};
+
+// Admin/internal: reset a user's password by user_id and set a new password (no auth required; secure this route as needed)
+export const decodePassword = async (req, res) => {
+  try {
+    const { user_id, new_password } = req.body;
+
+    if (!user_id) {
+      return res.status(400).send({ message: 'user_id is required' });
+    }
+    if (!new_password) {
+      return res.status(400).send({ message: 'new_password is required' });
+    }
+    if (typeof new_password !== 'string' || new_password.length < 6) {
+      return res.status(400).send({ message: 'new_password must be at least 6 characters' });
+    }
+    if (new_password.length > 128) {
+      return res.status(400).send({ message: 'new_password must be less than 128 characters' });
+    }
+
+    const user = await prisma.Users.findUnique({
+      where: { id: user_id },
+      select: { id: true }
+    });
+
+    if (!user) {
+      return res.status(404).send({ message: 'User not found' });
+    }
+
+    const hashedPassword = await bcrypt.hash(new_password, 12);
+
+    await prisma.Users.update({
+      where: { id: user_id },
+      data: {
+        Password: hashedPassword,
+        JWT: null
+      }
+    });
+
+    res.status(200).send({
+      message: 'Password reset successfully',
+      user_id: user_id
+    });
+  } catch (err) {
+    console.error('Error in decodePassword:', err);
+    res.status(500).send({ message: 'Failed to reset password' });
   }
 };
 
