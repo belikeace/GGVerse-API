@@ -199,6 +199,8 @@ model Users {
   Match_History_Match_History_P2ToUsers     Match_History[]      @relation("Match_History_P2ToUsers")
   PaymentMethod                             PaymentMethod[]
   ReferralCode                              ReferralCode?
+  RivalRequestsSent                         RivalRequests[]      @relation("RivalRequestsSent")
+  RivalRequestsReceived                     RivalRequests[]      @relation("RivalRequestsReceived")
   TeamMember                                TeamMember[]
   Teams                                     Teams[]
   Transaction                               Transaction[]
@@ -227,6 +229,24 @@ model ReferralCode {
   UserId     Int?      @unique
   expires_at DateTime? @db.Timestamptz(6)
   Users      Users?    @relation(fields: [UserId], references: [id], onDelete: Cascade)
+}
+
+/// This model contains row level security and requires additional setup for migrations. Visit https://pris.ly/d/row-level-security for more info.
+model RivalRequests {
+  id         Int      @id @default(autoincrement())
+  SenderId   Int
+  ReceiverId Int
+  Status     String   @default("pending") @db.VarChar
+  createdAt  DateTime @default(now()) @db.Timestamptz(6)
+  updatedAt  DateTime @updatedAt @db.Timestamptz(6)
+
+  Sender   Users @relation("RivalRequestsSent", fields: [SenderId], references: [id], onDelete: Cascade)
+  Receiver Users @relation("RivalRequestsReceived", fields: [ReceiverId], references: [id], onDelete: Cascade)
+
+  @@unique([SenderId, ReceiverId])
+  @@index([SenderId])
+  @@index([ReceiverId])
+  @@index([Status])
 }
 
 model TeamMember {
