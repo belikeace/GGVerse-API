@@ -136,8 +136,9 @@ export const createChallenge = async (req, res) => {
 
     const wagerAmount = parseFloat(wager);
 
-    // For team challenges: resolve challenger-side member list and validate each can pay their share
+    // For team challenges: resolve challenger-side member list. If team, use member-confirm flow (no deduction until all confirm).
     let challengerSideUserIds = [challengerId];
+    const useMemberConfirmFlow = teamIdToSet != null;
     if (teamIdToSet != null) {
       const team = await prisma.Teams.findUnique({
         where: { id: teamIdToSet },
@@ -147,13 +148,20 @@ export const createChallenge = async (req, res) => {
         where: { TeamId: teamIdToSet, Status: 'accepted' },
         select: { UserId: true }
       });
-      challengerSideUserIds = members.map((m) => m.UserId);
-      if (team?.LeadUserId != null && !challengerSideUserIds.includes(team.LeadUserId)) {
-        challengerSideUserIds = [team.LeadUserId, ...challengerSideUserIds];
+      const allMemberIds = members.map((m) => m.UserId);
+      if (team?.LeadUserId != null && !allMemberIds.includes(team.LeadUserId)) {
+        allMemberIds.unshift(team.LeadUserId);
       }
+      const selectedMemberIds = Array.isArray(req.body.selectedMemberIds)
+        ? req.body.selectedMemberIds.map((id) => parseInt(id, 10)).filter((id) => !isNaN(id) && id > 0)
+        : [];
+      challengerSideUserIds = selectedMemberIds.length > 0
+        ? selectedMemberIds.filter((id) => allMemberIds.includes(id))
+        : allMemberIds;
       if (challengerSideUserIds.length === 0) {
         challengerSideUserIds = [challengerId];
       }
+      // Validate each can pay their share (we'll deduct only when all confirm)
       const count = challengerSideUserIds.length;
       const amountPerMember = wagerAmount / count;
       const wallets = await prisma.Users.findMany({
@@ -169,9 +177,10 @@ export const createChallenge = async (req, res) => {
       }
     }
 
-    // Create challenge and deduct wallet in a transaction to ensure atomicity
+    const finalStatus = useMemberConfirmFlow ? 'pending_member_confirm' : status;
+
+    // Create challenge; deduct wallet only if not using member-confirm flow
     const challenge = await prisma.$transaction(async (tx) => {
-      // Create the challenge
       const newChallenge = await tx.Challenges.create({
         data: {
           ChallengerId: challengerId,
@@ -180,7 +189,7 @@ export const createChallenge = async (req, res) => {
           Console: console || null,
           Wager: wagerAmount,
           ExpiresAt: expiresAt,
-          Status: status,
+          Status: finalStatus,
           ...(teamIdToSet != null ? { TeamId: teamIdToSet } : {})
         },
         include: {
@@ -203,12 +212,25 @@ export const createChallenge = async (req, res) => {
         }
       });
 
-      const wagerSplits = getChallengerWagerSplit(wagerAmount, challengerSideUserIds);
-      for (const { userId, amount } of wagerSplits) {
-        await tx.Users.update({
-          where: { id: userId },
-          data: { Wallet: { decrement: amount } }
-        });
+      if (useMemberConfirmFlow) {
+        for (const userId of challengerSideUserIds) {
+          await tx.Challenge_Participant.create({
+            data: {
+              ChallengeId: newChallenge.id,
+              UserId: userId,
+              Side: 'challenger',
+              RequestId: null
+            }
+          });
+        }
+      } else {
+        const wagerSplits = getChallengerWagerSplit(wagerAmount, challengerSideUserIds);
+        for (const { userId, amount } of wagerSplits) {
+          await tx.Users.update({
+            where: { id: userId },
+            data: { Wallet: { decrement: amount } }
+          });
+        }
       }
 
       return newChallenge;
@@ -257,14 +279,13 @@ export const getUserChallenges = async (req, res) => {
     let whereClause = {
       OR: [
         { ChallengerId: parseInt(userId) },
-        { ChallengedId: parseInt(userId) }
+        { ChallengedId: parseInt(userId) },
+        { Challenge_Participant: { some: { UserId: parseInt(userId) } } }
       ],
-      // Exclude open challenges - they should only appear in marketplace
       Status: { not: 'open' }
     };
 
-    // Filter by status if provided (but still exclude 'open')
-    if (status && ['pending', 'accepted', 'declined', 'expired'].includes(status)) {
+    if (status && ['pending', 'accepted', 'declined', 'expired', 'pending_member_confirm'].includes(status)) {
       whereClause.Status = status;
     }
 
@@ -705,7 +726,110 @@ export const acceptChallenge = async (req, res) => {
         });
       }
 
-      // Get the challenged user info for notifications and wallet validation
+      const acceptTeamId = req.body.teamId != null && req.body.teamId !== '' ? parseInt(req.body.teamId, 10) : null;
+      const acceptSelectedMemberIds = Array.isArray(req.body.selectedMemberIds)
+        ? req.body.selectedMemberIds.map((id) => parseInt(id, 10)).filter((id) => !isNaN(id) && id > 0)
+        : [];
+
+      const useAcceptMemberConfirmFlow = acceptTeamId != null && acceptSelectedMemberIds.length > 0;
+
+      if (useAcceptMemberConfirmFlow) {
+        const team = await prisma.Teams.findUnique({
+          where: { id: acceptTeamId },
+          select: { id: true, LeadUserId: true, Game: true, Console: true }
+        });
+        if (!team || team.LeadUserId !== parseInt(userId) || team.Game !== challenge.Game) {
+          return res.status(400).json({ error: 'Invalid team for this challenge.' });
+        }
+        const members = await prisma.TeamMember.findMany({
+          where: { TeamId: acceptTeamId, Status: 'accepted' },
+          select: { UserId: true }
+        });
+        const allMemberIds = [team.LeadUserId, ...members.map((m) => m.UserId)].filter(Boolean);
+        const challengedSideUserIds = acceptSelectedMemberIds.filter((id) => allMemberIds.includes(id));
+        if (challengedSideUserIds.length === 0) {
+          return res.status(400).json({ error: 'No valid team members selected.' });
+        }
+        const finalWager = parseFloat(challenge.Wager);
+        const amountPerMember = finalWager / challengedSideUserIds.length;
+        const wallets = await prisma.Users.findMany({
+          where: { id: { in: challengedSideUserIds } },
+          select: { id: true, Wallet: true }
+        });
+        for (const u of wallets) {
+          if (u.Wallet < amountPerMember) {
+            return res.status(400).json({
+              error: 'One or more team members have insufficient balance for their share of the wager.'
+            });
+          }
+        }
+        const existingTeamRequest = await prisma.Challenge_Requests.findFirst({
+          where: {
+            ChallengeId: parseInt(challengeId),
+            ChallengerId: parseInt(userId),
+            Status: { in: ['request', 'pending_member_confirm'] }
+          }
+        });
+        if (existingTeamRequest) {
+          return res.status(409).json({ error: 'You already have a pending request for this challenge' });
+        }
+
+        const challengeRequest = await prisma.$transaction(async (tx) => {
+          const reqRow = await tx.Challenge_Requests.create({
+            data: {
+              ChallengeId: parseInt(challengeId),
+              ChallengerId: parseInt(userId),
+              Wager: Math.round(finalWager),
+              Status: 'pending_member_confirm'
+            }
+          });
+          for (const uid of challengedSideUserIds) {
+            await tx.Challenge_Participant.create({
+              data: {
+                ChallengeId: parseInt(challengeId),
+                UserId: uid,
+                Side: 'challenged',
+                RequestId: reqRow.id
+              }
+            });
+          }
+          return reqRow;
+        });
+
+        const currentChallenge = await prisma.Challenges.findUnique({
+          where: { id: parseInt(challengeId) },
+          select: { ChallengeRequests: true }
+        });
+        await prisma.Challenges.update({
+          where: { id: parseInt(challengeId) },
+          data: {
+            ChallengeRequests: [...(currentChallenge?.ChallengeRequests || []), challengeRequest.id]
+          }
+        });
+
+        const challengeRequestWithRelations = await prisma.Challenge_Requests.findUnique({
+          where: { id: challengeRequest.id },
+          include: {
+            Users: { select: { id: true, Username: true, Avatar: true, MMI: true, PushToken: true } },
+            Challenges: {
+              include: {
+                Users_Challenges_ChallengerIdToUsers: {
+                  select: { id: true, Username: true, Avatar: true, MMI: true, PushToken: true }
+                }
+              }
+            }
+          }
+        });
+
+        return res.status(200).send({
+          message: 'Challenge requested; team members must confirm before wager is locked.',
+          success: true,
+          request: challengeRequestWithRelations,
+          challenge: challengeRequestWithRelations.Challenges
+        });
+      }
+
+      // Single-user accept: get challenged user and deduct now
       const challengedUser = await prisma.Users.findUnique({
         where: { id: parseInt(userId) },
         select: {
@@ -722,12 +846,11 @@ export const acceptChallenge = async (req, res) => {
         return res.status(404).json({ error: 'User not found' });
       }
 
-      // Check if user already has a pending request for this challenge
       const existingRequest = await prisma.Challenge_Requests.findFirst({
         where: {
           ChallengeId: parseInt(challengeId),
           ChallengerId: parseInt(userId),
-          Status: 'request'
+          Status: { in: ['request', 'pending_member_confirm'] }
         }
       });
 
@@ -735,14 +858,12 @@ export const acceptChallenge = async (req, res) => {
         return res.status(409).json({ error: 'You already have a pending request for this challenge' });
       }
 
-      // Validate wager if provided
-      let finalWager = challenge.Wager;
+      let finalWager = parseFloat(challenge.Wager);
       if (wager !== undefined && wager !== null) {
         const wagerAmount = parseFloat(wager);
         if (isNaN(wagerAmount) || wagerAmount <= 0) {
           return res.status(400).json({ error: 'Invalid wager amount' });
         }
-        // Validate challenged user has sufficient wallet balance
         if (challengedUser.Wallet < wagerAmount) {
           return res.status(400).json({
             error: 'Insufficient Balance. Please credit into your account to increase your wager limit'
@@ -750,8 +871,6 @@ export const acceptChallenge = async (req, res) => {
         }
         finalWager = wagerAmount;
       } else {
-        finalWager = parseFloat(challenge.Wager);
-        // Validate challenged user has sufficient wallet balance for default wager
         if (challengedUser.Wallet < finalWager) {
           return res.status(400).json({
             error: 'Insufficient Balance. Please credit into your account to increase your wager limit'
@@ -759,21 +878,16 @@ export const acceptChallenge = async (req, res) => {
         }
       }
 
-      // Deduct wager from challenged user when they create a request for an open challenge
-      // Challenger already paid when creating the challenge
       await prisma.Users.update({
         where: { id: parseInt(userId) },
         data: { Wallet: { decrement: finalWager } }
       });
 
-      // Create a new ChallengeRequest instead of updating the challenge
-      // Challenge stays 'open' and ChallengedId remains null
-      // ChallengerId in Challenge_Requests is the person creating the request (Player B)
       const challengeRequest = await prisma.Challenge_Requests.create({
         data: {
           ChallengeId: parseInt(challengeId),
-          ChallengerId: parseInt(userId), // Person creating the request (Player B)
-          Wager: Math.round(finalWager), // Store as dollars (Int)
+          ChallengerId: parseInt(userId),
+          Wager: Math.round(finalWager),
           Status: 'request'
         },
         include: {
@@ -1235,7 +1349,6 @@ export const getChallengeById = async (req, res) => {
             MMI: true
           }
         },
-        // Include requests if challenge is open
         Challenge_Requests: {
           include: {
             Users: {
@@ -1249,6 +1362,11 @@ export const getChallengeById = async (req, res) => {
           },
           orderBy: {
             createdAt: 'desc'
+          }
+        },
+        Challenge_Participant: {
+          include: {
+            Users: { select: { id: true, Username: true, Avatar: true } }
           }
         }
       }
@@ -1267,6 +1385,152 @@ export const getChallengeById = async (req, res) => {
   } catch (error) {
     console.error('Error fetching challenge:', error);
     res.status(500).json({ error: 'Internal server error' });
+  }
+};
+
+/**
+ * Confirm participation in a team challenge (or team request). No wallet deduction until all confirm.
+ */
+export const confirmParticipation = async (req, res) => {
+  try {
+    const { challengeId } = req.params;
+    const { requestId } = req.body;
+    const userId = req.user?.id;
+    if (!userId) return res.status(401).json({ error: 'Authentication required' });
+
+    const challenge = await prisma.Challenges.findUnique({
+      where: { id: parseInt(challengeId) },
+      select: { id: true, Status: true, Wager: true, ChallengerId: true }
+    });
+    if (!challenge) return res.status(404).json({ error: 'Challenge not found' });
+
+    const requestIdNum = requestId != null ? parseInt(requestId, 10) : null;
+    const whereParticipant = {
+      ChallengeId: parseInt(challengeId),
+      UserId: parseInt(userId),
+      ...(requestIdNum != null && !isNaN(requestIdNum) ? { RequestId: requestIdNum } : { RequestId: null })
+    };
+    const participant = await prisma.Challenge_Participant.findFirst({
+      where: whereParticipant
+    });
+    if (!participant) return res.status(404).json({ error: 'Participation not found or already confirmed' });
+    if (participant.ConfirmedAt) return res.status(400).json({ error: 'Already confirmed' });
+
+    await prisma.Challenge_Participant.update({
+      where: { id: participant.id },
+      data: { ConfirmedAt: new Date() }
+    });
+
+    const allForScope = await prisma.Challenge_Participant.findMany({
+      where: {
+        ChallengeId: parseInt(challengeId),
+        RequestId: requestIdNum
+      }
+    });
+    const allConfirmed = allForScope.length > 0 && allForScope.every((p) => p.ConfirmedAt != null);
+
+    if (allConfirmed) {
+      const userIds = allForScope.map((p) => p.UserId);
+      if (requestIdNum == null) {
+        const wagerAmount = parseFloat(challenge.Wager);
+        const wagerSplits = getChallengerWagerSplit(wagerAmount, userIds);
+        await prisma.$transaction(async (tx) => {
+          for (const { userId: uid, amount } of wagerSplits) {
+            await tx.Users.update({
+              where: { id: uid },
+              data: { Wallet: { decrement: amount } }
+            });
+          }
+          await tx.Challenges.update({
+            where: { id: parseInt(challengeId) },
+            data: { Status: 'open' }
+          });
+        });
+      } else {
+        const reqRow = await prisma.Challenge_Requests.findUnique({
+          where: { id: requestIdNum },
+          select: { Wager: true }
+        });
+        if (reqRow) {
+          const wagerAmount = Number(reqRow.Wager) || 0;
+          const wagerSplits = getChallengerWagerSplit(wagerAmount, userIds);
+          await prisma.$transaction(async (tx) => {
+            for (const { userId: uid, amount } of wagerSplits) {
+              await tx.Users.update({
+                where: { id: uid },
+                data: { Wallet: { decrement: amount } }
+              });
+            }
+            await tx.Challenge_Requests.update({
+              where: { id: requestIdNum },
+              data: { Status: 'request' }
+            });
+          });
+        }
+      }
+    }
+
+    const updated = await prisma.Challenges.findUnique({
+      where: { id: parseInt(challengeId) },
+      include: {
+        Challenge_Participant: true,
+        Users_Challenges_ChallengerIdToUsers: { select: { id: true, Username: true, Avatar: true, MMI: true } },
+        Users_Challenges_ChallengedIdToUsers: { select: { id: true, Username: true, Avatar: true, MMI: true } }
+      }
+    });
+    return res.status(200).json({
+      message: 'Participation confirmed',
+      success: true,
+      challenge: updated,
+      allConfirmed
+    });
+  } catch (error) {
+    console.error('Error confirming participation:', error);
+    return res.status(500).json({ error: 'Internal server error' });
+  }
+};
+
+/**
+ * Get challenges/requests where the current user has pending confirmation (no ConfirmedAt yet).
+ */
+export const getPendingConfirmations = async (req, res) => {
+  try {
+    const userId = req.user?.id;
+    if (!userId) return res.status(401).json({ error: 'Authentication required' });
+
+    const participants = await prisma.Challenge_Participant.findMany({
+      where: {
+        UserId: parseInt(userId),
+        ConfirmedAt: null
+      },
+      include: {
+        Challenges: {
+          include: {
+            Users_Challenges_ChallengerIdToUsers: { select: { id: true, Username: true, Avatar: true, MMI: true } },
+            Teams: { select: { id: true, Name: true } }
+          }
+        },
+        Challenge_Requests: true
+      },
+      orderBy: { id: 'asc' }
+    });
+
+    const items = participants.map((p) => ({
+      challengeId: p.ChallengeId,
+      requestId: p.RequestId,
+      side: p.Side,
+      challenge: p.Challenges,
+      request: p.Challenge_Requests || undefined
+    }));
+
+    return res.status(200).json({
+      message: 'Pending confirmations fetched',
+      success: true,
+      pendingConfirmations: items
+    });
+  } catch (error) {
+    console.error('Error fetching pending confirmations:', error);
+    return res.status(500).json({ error: 'Internal server error' });
   }
 };
 
@@ -1298,29 +1562,25 @@ export const cancelChallenge = async (req, res) => {
       return res.status(403).json({ error: 'Only the challenger can cancel this challenge' });
     }
 
-    // Allow canceling open or pending challenges
-    if (challenge.Status !== 'pending' && challenge.Status !== 'open') {
+    if (challenge.Status !== 'pending' && challenge.Status !== 'open' && challenge.Status !== 'pending_member_confirm') {
       return res.status(400).json({ error: 'Challenge cannot be cancelled in its current state' });
     }
 
-    // Refund challenger's wager
-    await prisma.Users.update({
-      where: { id: challenge.ChallengerId },
-      data: { Wallet: { increment: challenge.Wager } }
-    });
+    // Refund challenger only if we had deducted (not pending_member_confirm)
+    if (challenge.Status !== 'pending_member_confirm') {
+      await prisma.Users.update({
+        where: { id: challenge.ChallengerId },
+        data: { Wallet: { increment: challenge.Wager } }
+      });
+    }
 
-    // If it's an open challenge, refund all pending requests and mark them as cancelled
     if (challenge.Status === 'open' && challenge.Challenge_Requests && challenge.Challenge_Requests.length > 0) {
-      // Refund each request creator's wager
       for (const request of challenge.Challenge_Requests) {
         if (request.Status === 'request' || request.Status === 'pending') {
-          // Refund the request creator's wager
           await prisma.Users.update({
             where: { id: request.ChallengerId },
             data: { Wallet: { increment: request.Wager } }
           });
-
-          // Mark request as cancelled/declined
           await prisma.Challenge_Requests.update({
             where: { id: request.id },
             data: { Status: 'declined' }

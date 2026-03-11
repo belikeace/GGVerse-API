@@ -134,6 +134,7 @@ app.post('/user/avatar/upload', geofence, userService.authenticateToken, (req, r
 }, userService.uploadAvatar);
 
 app.delete('/user/avatar', userService.authenticateToken, userService.deleteAvatar);
+app.get('/users/search', userService.authenticateToken, userService.searchUsers);
 app.get('/users', userService.getUsers);
 app.get('/users/:id', userService.getUserById);
 
@@ -271,10 +272,12 @@ app.delete('/teams/:teamId/leave', geofence, userService.authenticateToken, team
 // Challenge endpoints
 app.post('/challenges', geofence, challengeService.createChallenge);
 app.get('/challenges/open', geofence, challengeService.getOpenChallenges);
+app.get('/challenges/pending-confirmations', userService.authenticateToken, challengeService.getPendingConfirmations);
 app.get('/challenges/user/:userId', geofence, challengeService.getUserChallenges);
 app.get('/challenges/:challengeId', geofence, challengeService.getChallengeById);
 app.get('/challenges/:challengeId/requests', geofence, challengeService.getChallengeRequests);
 app.post('/challenges/:challengeId/accept', geofence, challengeService.acceptChallenge);
+app.post('/challenges/:challengeId/confirm-participation', userService.authenticateToken, challengeService.confirmParticipation);
 app.post('/challenges/:challengeId/decline', geofence, challengeService.declineChallenge);
 app.delete('/challenges/:challengeId', geofence, userService.authenticateToken, challengeService.cancelChallenge);
 

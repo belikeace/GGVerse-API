@@ -549,6 +549,36 @@ export const getUsers = async (req, res) => {
   }
 }
 
+/**
+ * Search users by username (for team invite, etc.). Authenticated only. Returns minimal list.
+ */
+export const searchUsers = async (req, res) => {
+  try {
+    const q = (req.query.q || '').trim();
+    if (!q || q.length < 2) {
+      return res.status(200).json({ users: [] });
+    }
+    const users = await prisma.Users.findMany({
+      where: {
+        Username: { contains: q, mode: 'insensitive' },
+        ...(req.query.active !== 'false' && { Active: true })
+      },
+      take: 20,
+      select: {
+        id: true,
+        Username: true,
+        Avatar: true,
+        Games: true,
+        Console: true
+      }
+    });
+    return res.status(200).json({ users });
+  } catch (err) {
+    console.error('Error searching users:', err);
+    return res.status(500).json({ error: 'Search failed' });
+  }
+};
+
 export const getUserById = async (req, res) => {
   try {
     const { id } = req.params;
