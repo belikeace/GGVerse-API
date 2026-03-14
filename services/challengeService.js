@@ -103,13 +103,7 @@ export const createChallenge = async (req, res) => {
         });
       }
     } else {
-      // Open challenge - only team leads can open
-      const isLead = await isTeamLeadForGameConsole(challengerId, game, console);
-      if (!isLead) {
-        return res.status(403).json({
-          error: 'Only team leads can open challenges for this game/console. Create a team first.'
-        });
-      }
+      // Open challenge - anyone with wallet + Discord can open (team optional)
       status = 'open';
     }
 
@@ -711,19 +705,9 @@ export const acceptChallenge = async (req, res) => {
         });
       }
 
-      // Open challenge: only team leads can create a request to accept
+      // Open challenge: accept as solo (no team) or as team (team lead + selectedMemberIds required)
       if (challenge.ChallengerId === parseInt(userId)) {
         return res.status(400).json({ error: 'Cannot accept your own open challenge' });
-      }
-      const isLead = await isTeamLeadForGameConsole(
-        parseInt(userId),
-        challenge.Game,
-        challenge.Console
-      );
-      if (!isLead) {
-        return res.status(403).json({
-          error: 'Only team leads can accept open challenges for this game/console.'
-        });
       }
 
       const acceptTeamId = req.body.teamId != null && req.body.teamId !== '' ? parseInt(req.body.teamId, 10) : null;
@@ -734,6 +718,16 @@ export const acceptChallenge = async (req, res) => {
       const useAcceptMemberConfirmFlow = acceptTeamId != null && acceptSelectedMemberIds.length > 0;
 
       if (useAcceptMemberConfirmFlow) {
+        const isLead = await isTeamLeadForGameConsole(
+          parseInt(userId),
+          challenge.Game,
+          challenge.Console
+        );
+        if (!isLead) {
+          return res.status(403).json({
+            error: 'Only team leads can accept open challenges with a team for this game/console.'
+          });
+        }
         const team = await prisma.Teams.findUnique({
           where: { id: acceptTeamId },
           select: { id: true, LeadUserId: true, Game: true, Console: true }
