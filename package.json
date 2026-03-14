@@ -9,6 +9,7 @@
     "test:teams-plans": "node tests/teams-plans.smoke.js",
     "test:teams-challenges": "node tests/teams-and-challenges.smoke.js",
     "test:team-payouts": "node tests/team-challenge-payouts.test.js",
+    "test:challenge-params": "node tests/challenge-params-validation.test.js",
     "build": "prisma generate",
     "postinstall": "prisma generate"
   },

@@ -4,6 +4,35 @@ import { isTeamLeadForGameConsole } from './teamService.js';
 import { getChallengerWagerSplit } from './teamChallengePayouts.js';
 
 /**
+ * Parse and validate :challengeId from req.params. On invalid/missing, sends 400 and returns null.
+ * @returns {number|null} Valid challenge id or null (response already sent).
+ */
+function parseChallengeIdParam(req, res) {
+  const { challengeId } = req.params;
+  const id = parseInt(challengeId, 10);
+  if (challengeId == null || challengeId === '' || !Number.isInteger(id) || id < 1) {
+    res.status(400).json({ error: 'Invalid or missing challenge ID' });
+    return null;
+  }
+  return id;
+}
+
+/**
+ * Parse and validate userId param (e.g. from req.params.userId). Pure function for unit testing.
+ * @param {string|undefined|null} userId - raw param value
+ * @returns {{ valid: true, id: number } | { valid: false }}
+ */
+export function parseUserIdParam(userId) {
+  if (userId == null || userId === '') return { valid: false };
+  const id = parseInt(userId, 10);
+  const asFloat = parseFloat(userId);
+  if (!Number.isInteger(id) || id < 1 || asFloat !== id) {
+    return { valid: false };
+  }
+  return { valid: true, id };
+}
+
+/**
  * Create a new challenge
  */
 export const createChallenge = async (req, res) => {
@@ -267,14 +296,18 @@ export const createChallenge = async (req, res) => {
  */
 export const getUserChallenges = async (req, res) => {
   try {
-    const { userId } = req.params;
+    const parsed = parseUserIdParam(req.params.userId);
+    if (!parsed.valid) {
+      return res.status(400).json({ error: 'Invalid or missing user ID' });
+    }
+    const id = parsed.id;
     const { status } = req.query;
 
     let whereClause = {
       OR: [
-        { ChallengerId: parseInt(userId) },
-        { ChallengedId: parseInt(userId) },
-        { Challenge_Participant: { some: { UserId: parseInt(userId) } } }
+        { ChallengerId: id },
+        { ChallengedId: id },
+        { Challenge_Participant: { some: { UserId: id } } }
       ],
       Status: { not: 'open' }
     };
@@ -465,7 +498,8 @@ export const getOpenChallenges = async (req, res) => {
  */
 export const acceptChallenge = async (req, res) => {
   try {
-    const { challengeId } = req.params;
+    const challengeId = parseChallengeIdParam(req, res);
+    if (challengeId == null) return;
     const { userId, wager, requestId } = req.body;
 
     // Validate required fields
@@ -474,7 +508,7 @@ export const acceptChallenge = async (req, res) => {
     }
 
     const challenge = await prisma.Challenges.findUnique({
-      where: { id: parseInt(challengeId) },
+      where: { id: challengeId },
       include: {
         Users_Challenges_ChallengerIdToUsers: {
           select: {
@@ -500,7 +534,7 @@ export const acceptChallenge = async (req, res) => {
     // Check if challenge has expired
     if (new Date() > challenge.ExpiresAt) {
       await prisma.Challenges.update({
-        where: { id: parseInt(challengeId) },
+        where: { id: challengeId },
         data: { Status: 'expired' }
       });
       return res.status(400).json({ error: 'Challenge has expired' });
@@ -519,7 +553,7 @@ export const acceptChallenge = async (req, res) => {
         const challengeRequest = await prisma.Challenge_Requests.findFirst({
           where: {
             id: parseInt(requestId),
-            ChallengeId: parseInt(challengeId),
+            ChallengeId: challengeId,
             Status: 'request'
           },
           include: {
@@ -594,7 +628,7 @@ export const acceptChallenge = async (req, res) => {
         // Deny all other requests for this challenge (set to 'denied' so they can still be tracked)
         const deniedRequests = await prisma.Challenge_Requests.findMany({
           where: {
-            ChallengeId: parseInt(challengeId),
+            ChallengeId: challengeId,
             id: { not: parseInt(requestId) },
             Status: 'request'
           },
@@ -612,7 +646,7 @@ export const acceptChallenge = async (req, res) => {
         // Update all other requests to 'denied' status
         await prisma.Challenge_Requests.updateMany({
           where: {
-            ChallengeId: parseInt(challengeId),
+            ChallengeId: challengeId,
             id: { not: parseInt(requestId) },
             Status: 'request'
           },
@@ -622,7 +656,7 @@ export const acceptChallenge = async (req, res) => {
         // Update ChallengeRequests array - remove all request IDs since challenge is now accepted
         // The challenge is no longer open, so we clear the requests array
         await prisma.Challenges.update({
-          where: { id: parseInt(challengeId) },
+          where: { id: challengeId },
           data: {
             ChallengeRequests: []
           }
@@ -632,7 +666,7 @@ export const acceptChallenge = async (req, res) => {
         // ChallengerId in Challenge_Requests is the person who created the request (Player B)
         // This becomes the ChallengedId in the Challenges table
         const updatedChallenge = await prisma.Challenges.update({
-          where: { id: parseInt(challengeId) },
+          where: { id: challengeId },
           data: {
             ChallengedId: challengeRequest.ChallengerId, // Person who created the request (Player B)
             Status: 'accepted',
@@ -759,7 +793,7 @@ export const acceptChallenge = async (req, res) => {
         }
         const existingTeamRequest = await prisma.Challenge_Requests.findFirst({
           where: {
-            ChallengeId: parseInt(challengeId),
+            ChallengeId: challengeId,
             ChallengerId: parseInt(userId),
             Status: { in: ['request', 'pending_member_confirm'] }
           }
@@ -771,7 +805,7 @@ export const acceptChallenge = async (req, res) => {
         const challengeRequest = await prisma.$transaction(async (tx) => {
           const reqRow = await tx.Challenge_Requests.create({
             data: {
-              ChallengeId: parseInt(challengeId),
+              ChallengeId: challengeId,
               ChallengerId: parseInt(userId),
               Wager: Math.round(finalWager),
               Status: 'pending_member_confirm'
@@ -780,7 +814,7 @@ export const acceptChallenge = async (req, res) => {
           for (const uid of challengedSideUserIds) {
             await tx.Challenge_Participant.create({
               data: {
-                ChallengeId: parseInt(challengeId),
+                ChallengeId: challengeId,
                 UserId: uid,
                 Side: 'challenged',
                 RequestId: reqRow.id
@@ -791,11 +825,11 @@ export const acceptChallenge = async (req, res) => {
         });
 
         const currentChallenge = await prisma.Challenges.findUnique({
-          where: { id: parseInt(challengeId) },
+          where: { id: challengeId },
           select: { ChallengeRequests: true }
         });
         await prisma.Challenges.update({
-          where: { id: parseInt(challengeId) },
+          where: { id: challengeId },
           data: {
             ChallengeRequests: [...(currentChallenge?.ChallengeRequests || []), challengeRequest.id]
           }
@@ -842,7 +876,7 @@ export const acceptChallenge = async (req, res) => {
 
       const existingRequest = await prisma.Challenge_Requests.findFirst({
         where: {
-          ChallengeId: parseInt(challengeId),
+          ChallengeId: challengeId,
           ChallengerId: parseInt(userId),
           Status: { in: ['request', 'pending_member_confirm'] }
         }
@@ -879,7 +913,7 @@ export const acceptChallenge = async (req, res) => {
 
       const challengeRequest = await prisma.Challenge_Requests.create({
         data: {
-          ChallengeId: parseInt(challengeId),
+          ChallengeId: challengeId,
           ChallengerId: parseInt(userId),
           Wager: Math.round(finalWager),
           Status: 'request'
@@ -913,7 +947,7 @@ export const acceptChallenge = async (req, res) => {
       // Update the ChallengeRequests array on the Challenges table to include the new request ID
       // Get current challenge to access existing ChallengeRequests array
       const currentChallenge = await prisma.Challenges.findUnique({
-        where: { id: parseInt(challengeId) },
+        where: { id: challengeId },
         select: { ChallengeRequests: true }
       });
 
@@ -921,7 +955,7 @@ export const acceptChallenge = async (req, res) => {
       const updatedRequestIds = [...(currentChallenge?.ChallengeRequests || []), challengeRequest.id];
       
       await prisma.Challenges.update({
-        where: { id: parseInt(challengeId) },
+        where: { id: challengeId },
         data: {
           ChallengeRequests: updatedRequestIds
         }
@@ -994,7 +1028,7 @@ export const acceptChallenge = async (req, res) => {
         updateData.Wager = finalWager;
       }
       const updatedChallenge = await prisma.Challenges.update({
-        where: { id: parseInt(challengeId) },
+        where: { id: challengeId },
         data: updateData,
         include: {
           Users_Challenges_ChallengerIdToUsers: {
@@ -1055,11 +1089,12 @@ export const acceptChallenge = async (req, res) => {
  */
 export const getChallengeRequests = async (req, res) => {
   try {
-    const { challengeId } = req.params;
+    const id = parseChallengeIdParam(req, res);
+    if (id == null) return;
     const { status } = req.query;
 
     const challenge = await prisma.Challenges.findUnique({
-      where: { id: parseInt(challengeId) }
+      where: { id }
     });
 
     if (!challenge) {
@@ -1067,7 +1102,7 @@ export const getChallengeRequests = async (req, res) => {
     }
 
     let whereClause = {
-      ChallengeId: parseInt(challengeId)
+      ChallengeId: id
     };
 
     // Filter by status if provided
@@ -1109,11 +1144,12 @@ export const getChallengeRequests = async (req, res) => {
  */
 export const declineChallenge = async (req, res) => {
   try {
-    const { challengeId } = req.params;
+    const challengeIdNum = parseChallengeIdParam(req, res);
+    if (challengeIdNum == null) return;
     const { userId, requestId } = req.body;
 
     const challenge = await prisma.Challenges.findUnique({
-      where: { id: parseInt(challengeId) }
+      where: { id: challengeIdNum }
     });
 
     if (!challenge) {
@@ -1125,7 +1161,7 @@ export const declineChallenge = async (req, res) => {
       const challengeRequest = await prisma.Challenge_Requests.findFirst({
         where: {
           id: parseInt(requestId),
-          ChallengeId: parseInt(challengeId),
+          ChallengeId: challengeIdNum,
           Status: 'request'
         },
         include: {
@@ -1181,14 +1217,14 @@ export const declineChallenge = async (req, res) => {
 
       // Remove the request ID from the ChallengeRequests array
       const currentChallenge = await prisma.Challenges.findUnique({
-        where: { id: parseInt(challengeId) },
+        where: { id: challengeIdNum },
         select: { ChallengeRequests: true }
       });
 
       if (currentChallenge?.ChallengeRequests) {
-        const updatedRequestIds = currentChallenge.ChallengeRequests.filter(id => id !== parseInt(requestId));
+        const updatedRequestIds = currentChallenge.ChallengeRequests.filter(rid => rid !== parseInt(requestId));
         await prisma.Challenges.update({
-          where: { id: parseInt(challengeId) },
+          where: { id: challengeIdNum },
           data: {
             ChallengeRequests: updatedRequestIds
           }
@@ -1246,7 +1282,7 @@ export const declineChallenge = async (req, res) => {
 
     // Update challenge status to declined
     const updatedChallenge = await prisma.Challenges.update({
-      where: { id: parseInt(challengeId) },
+      where: { id: challengeIdNum },
       data: { Status: 'declined' },
       include: {
         Users_Challenges_ChallengerIdToUsers: {
@@ -1322,10 +1358,11 @@ export const updateChallengeWithDiscordThread = async (challengeId, threadId, th
  */
 export const getChallengeById = async (req, res) => {
   try {
-    const { challengeId } = req.params;
+    const id = parseChallengeIdParam(req, res);
+    if (id == null) return;
 
     const challenge = await prisma.Challenges.findUnique({
-      where: { id: parseInt(challengeId) },
+      where: { id },
       include: {
         Users_Challenges_ChallengerIdToUsers: {
           select: {
@@ -1387,20 +1424,21 @@ export const getChallengeById = async (req, res) => {
  */
 export const confirmParticipation = async (req, res) => {
   try {
-    const { challengeId } = req.params;
+    const id = parseChallengeIdParam(req, res);
+    if (id == null) return;
     const { requestId } = req.body;
     const userId = req.user?.id;
     if (!userId) return res.status(401).json({ error: 'Authentication required' });
 
     const challenge = await prisma.Challenges.findUnique({
-      where: { id: parseInt(challengeId) },
+      where: { id },
       select: { id: true, Status: true, Wager: true, ChallengerId: true }
     });
     if (!challenge) return res.status(404).json({ error: 'Challenge not found' });
 
     const requestIdNum = requestId != null ? parseInt(requestId, 10) : null;
     const whereParticipant = {
-      ChallengeId: parseInt(challengeId),
+      ChallengeId: id,
       UserId: parseInt(userId),
       ...(requestIdNum != null && !isNaN(requestIdNum) ? { RequestId: requestIdNum } : { RequestId: null })
     };
@@ -1417,7 +1455,7 @@ export const confirmParticipation = async (req, res) => {
 
     const allForScope = await prisma.Challenge_Participant.findMany({
       where: {
-        ChallengeId: parseInt(challengeId),
+        ChallengeId: id,
         RequestId: requestIdNum
       }
     });
@@ -1436,7 +1474,7 @@ export const confirmParticipation = async (req, res) => {
             });
           }
           await tx.Challenges.update({
-            where: { id: parseInt(challengeId) },
+            where: { id },
             data: { Status: 'open' }
           });
         });
@@ -1465,7 +1503,7 @@ export const confirmParticipation = async (req, res) => {
     }
 
     const updated = await prisma.Challenges.findUnique({
-      where: { id: parseInt(challengeId) },
+      where: { id },
       include: {
         Challenge_Participant: true,
         Users_Challenges_ChallengerIdToUsers: { select: { id: true, Username: true, Avatar: true, MMI: true } },
@@ -1533,11 +1571,12 @@ export const getPendingConfirmations = async (req, res) => {
  */
 export const cancelChallenge = async (req, res) => {
   try {
-    const { challengeId } = req.params;
+    const id = parseChallengeIdParam(req, res);
+    if (id == null) return;
     const userId = req.user?.id || req.body?.userId; // Get from token or fallback to body
 
     const challenge = await prisma.Challenges.findUnique({
-      where: { id: parseInt(challengeId) },
+      where: { id },
       include: {
         Challenge_Requests: {
           where: {
@@ -1585,12 +1624,12 @@ export const cancelChallenge = async (req, res) => {
 
     // Delete all associated requests
     await prisma.Challenge_Requests.deleteMany({
-      where: { ChallengeId: parseInt(challengeId) }
+      where: { ChallengeId: id }
     });
 
     // Delete the challenge
     await prisma.Challenges.delete({
-      where: { id: parseInt(challengeId) }
+      where: { id }
     });
 
     res.status(200).send({
