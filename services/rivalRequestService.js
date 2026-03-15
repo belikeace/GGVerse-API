@@ -1,6 +1,8 @@
 import prisma from '../prisma/prisma.js';
 import * as pushNotificationService from './pushNotificationService.js';
 
+const hasRivalRequestsModel = () => Boolean(prisma.RivalRequests);
+
 /**
  * Send a rival request from sender to receiver
  * @param {number} senderId - ID of the user sending the request
@@ -308,6 +310,9 @@ export const cancelRivalRequest = async (requestId, userId) => {
  */
 export const getReceivedRivalRequests = async (userId, status = 'pending') => {
   try {
+    if (!hasRivalRequestsModel()) {
+      return { success: true, requests: [] };
+    }
     const whereClause = {
       ReceiverId: userId
     };
@@ -357,6 +362,9 @@ export const getReceivedRivalRequests = async (userId, status = 'pending') => {
       requests: formattedRequests
     };
   } catch (error) {
+    if (error instanceof TypeError && error.message.includes('findMany')) {
+      return { success: true, requests: [] };
+    }
     console.error('Error getting received rival requests:', error);
     return { success: false, error: error.message, requests: [] };
   }
@@ -370,6 +378,9 @@ export const getReceivedRivalRequests = async (userId, status = 'pending') => {
  */
 export const getSentRivalRequests = async (userId, status = 'pending') => {
   try {
+    if (!hasRivalRequestsModel()) {
+      return { success: true, requests: [] };
+    }
     const whereClause = {
       SenderId: userId
     };
@@ -419,6 +430,9 @@ export const getSentRivalRequests = async (userId, status = 'pending') => {
       requests: formattedRequests
     };
   } catch (error) {
+    if (error instanceof TypeError && error.message.includes('findMany')) {
+      return { success: true, requests: [] };
+    }
     console.error('Error getting sent rival requests:', error);
     return { success: false, error: error.message, requests: [] };
   }
@@ -431,6 +445,9 @@ export const getSentRivalRequests = async (userId, status = 'pending') => {
  */
 export const getAcceptedRivals = async (userId) => {
   try {
+    if (!hasRivalRequestsModel()) {
+      return { success: true, rivals: [] };
+    }
     // Get all accepted requests where user is either sender or receiver
     const requests = await prisma.RivalRequests.findMany({
       where: {
@@ -514,6 +531,9 @@ export const getAcceptedRivals = async (userId) => {
       rivals
     };
   } catch (error) {
+    if (error instanceof TypeError && error.message.includes('findMany')) {
+      return { success: true, rivals: [] };
+    }
     console.error('Error getting accepted rivals:', error);
     return { success: false, error: error.message, rivals: [] };
   }
