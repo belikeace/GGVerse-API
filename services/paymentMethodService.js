@@ -487,8 +487,10 @@ export const getUserBankAccounts = async (req, res) => {
   }
 };
 
-// Save a bank account (save minimal info only, tokenize on first withdrawal)
-// This approach avoids storing full account numbers and only tokenizes during actual transactions
+// Save a bank account — tokenization calls paynetworxService.tokenizeBankAccount → POST /transaction/achdebit (DataAction token/add).
+// Server env for that path (not the mobile app): PAYNETWORX_PAYMENT_API_URL, or if unset PAYNETWORX_3DS_API_URL; auth via
+// PAYNETWORX_ACCESS_TOKEN_USER/PASSWORD or PAYNETWORX_HOSTED_PAYMENTS_API_KEY (see paynetworxService.getAuthHeader).
+// PAYNETWORX_HOSTED_PAYMENTS_API_URL alone does not select the host for bank tokenization.
 export const saveBankAccount = async (req, res) => {
   try {
     const userId = req.user?.userId || req.user?.id;

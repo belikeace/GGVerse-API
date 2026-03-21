@@ -95,15 +95,16 @@ export const registerUser = async(req, res) => {
     if (!email || !password)
         return res.status(400).send({ error: 'Email and password are required.' });
 
-    if (!referralCode)
-        return res.status(400).send({ error: 'Referral code is required.' });
-
-    const referrer = await prisma.ReferralCode.findFirst({
-        where: { Code: referralCode },
-        select: { UserId: true }
-    });
-    if (!referrer || referrer.UserId == null)
-        return res.status(400).send({ error: 'Invalid or expired referral code.' });
+    let referredByUserId = null;
+    if (referralCode) {
+        const referrer = await prisma.ReferralCode.findFirst({
+            where: { Code: referralCode },
+            select: { UserId: true }
+        });
+        if (!referrer || referrer.UserId == null)
+            return res.status(400).send({ error: 'Invalid or expired referral code.' });
+        referredByUserId = referrer.UserId;
+    }
 
     // Check if user already exists
     let user = await prisma.Users.findUnique({
@@ -139,9 +140,11 @@ export const registerUser = async(req, res) => {
             RankScore: 0,   // Performance score (0-1000)
             Earnings: 0,    // Initialize lifetime earnings
             Authenticated: true,
-            ReferredBy: referrer.UserId,
             ip: clientIP || null
         };
+        if (referredByUserId != null) {
+            userObj.ReferredBy = referredByUserId;
+        }
 
         const newUser = await prisma.Users.create({data: userObj})
 
