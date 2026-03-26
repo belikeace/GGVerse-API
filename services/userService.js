@@ -4,12 +4,13 @@ import * as emailService from '../services/emailService.js';
 import * as cloudinaryService from '../services/cloudinaryService.js';
 import prisma from '../prisma/prisma.js';
 import { SimpleRankingService } from './simpleRankingService.js';
+import * as banService from './banService.js';
 
 // Token blacklist (in production, use Redis or database)
 const tokenBlacklist = new Set();
 
 // Authentication middleware
-export const authenticateToken = (req, res, next) => {
+export const authenticateToken = async (req, res, next) => {
   const authHeader = req.headers['authorization'];
   const token = authHeader && authHeader.split(' ')[1]; // Bearer TOKEN
 
@@ -22,13 +23,40 @@ export const authenticateToken = (req, res, next) => {
     return res.status(401).send({ error: 'Token has been invalidated' });
   }
 
-  jwt.verify(token, process.env.JWT_SECRET, (err, user) => {
-    if (err) {
-      return res.status(403).send({ error: 'Invalid or expired token' });
-    }
+  try {
+    // Verify JWT token
+    const user = jwt.verify(token, process.env.JWT_SECRET);
     req.user = user;
+
+    // Check if user exists and get ban-related data
+    const dbUser = await prisma.Users.findUnique({
+      where: { id: user.id },
+      select: { id: true, Active: true, Email: true, ip: true }
+    });
+
+    if (!dbUser) {
+      return res.status(401).send({ error: 'Access denied' });
+    }
+
+    // Check if account is inactive (banned)
+    if (dbUser.Active === false) {
+      return res.status(403).send({ error: 'Access denied' });
+    }
+
+    // Check if email or IP is in blacklist
+    const [isEmailBanned, isIPBanned] = await Promise.all([
+      banService.isEmailBanned(dbUser.Email),
+      banService.isIPBanned(dbUser.ip)
+    ]);
+
+    if (isEmailBanned || isIPBanned) {
+      return res.status(403).send({ error: 'Access denied' });
+    }
+
     next();
-  });
+  } catch (err) {
+    return res.status(403).send({ error: 'Invalid or expired token' });
+  }
 };
 
 // Token validation endpoint
@@ -97,6 +125,16 @@ export const registerUser = async(req, res) => {
 
     if (!referralCode)
         return res.status(400).send({ error: 'Referral code is required.' });
+
+    // Check if email or IP is banned
+    const [isEmailBanned, isIPBanned] = await Promise.all([
+        banService.isEmailBanned(email),
+        banService.isIPBanned(clientIP)
+    ]);
+
+    if (isEmailBanned || isIPBanned) {
+        return res.status(400).send({ error: 'Unable to create account' });
+    }
 
     const referrer = await prisma.ReferralCode.findFirst({
         where: { Code: referralCode },
