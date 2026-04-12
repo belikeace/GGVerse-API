@@ -18,8 +18,10 @@ import * as paymentMethodService from './services/paymentMethodService.js';
 import * as cloudinaryService from './services/cloudinaryService.js';
 import * as transactionProcessorService from './services/transactionProcessorService.js';
 import * as rivalRequestService from './services/rivalRequestService.js';
+import * as adminController from './controllers/adminController.js';
 import { extractClientIP } from './middleware/ipExtractor.js';
 import { geofence } from './middleware/geofence.js';
+import { adminAuth } from './middleware/adminAuth.js';
 import multer from 'multer';
 import cors from 'cors';
 import jwt from 'jsonwebtoken';
@@ -249,6 +251,12 @@ app.get('/matchmaking/opponents/:userId', matchmakingController.getPotentialOppo
 app.post('/api/admin/backfill-earnings', geofence, rankingController.backfillEarnings);
 app.post('/api/admin/recalculate-ranks', geofence, rankingController.recalculateAllRanks);
 app.get('/api/ranking/user/:userId', rankingController.getUserRankDetails);
+
+// Admin ban system endpoints
+app.post('/api/admin/ban-user', geofence, userService.authenticateToken, adminAuth, adminController.banUser);
+app.get('/api/admin/banned-users', geofence, userService.authenticateToken, adminAuth, adminController.getBannedUsers);
+app.post('/api/admin/unban-user', geofence, userService.authenticateToken, adminAuth, adminController.unbanUser);
+app.delete('/api/admin/unban', geofence, userService.authenticateToken, adminAuth, adminController.unban);
 
 // Badge endpoints
 app.post('/badges', badgeController.createBadge);

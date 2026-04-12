@@ -36,7 +36,7 @@ export const geofence = (req, res, next) => {
     // 'TX',
     // // 'UT' 
 
-    // 'AZ',
+    'AZ',
     'AR',
     'DE',
     'LA',

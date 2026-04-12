@@ -7,6 +7,30 @@ datasource db {
   url      = env("DATABASE_URL")
 }
 
+/// Permanent blacklist of banned email addresses
+model BannedEmail {
+  id             Int      @id @default(autoincrement())
+  Email          String   @unique @db.VarChar
+  BannedAt       DateTime @default(now()) @db.Timestamptz(6)
+  BannedBy       Int?
+  Reason         String?  @db.VarChar
+  OriginalUserId Int?
+
+  @@index([Email])
+}
+
+/// Permanent blacklist of banned IP addresses
+model BannedIP {
+  id             Int      @id @default(autoincrement())
+  IPAddress      String   @unique @db.VarChar
+  BannedAt       DateTime @default(now()) @db.Timestamptz(6)
+  BannedBy       Int?
+  Reason         String?  @db.VarChar
+  OriginalUserId Int?
+
+  @@index([IPAddress])
+}
+
 /// This model or at least one of its fields has comments in the database, and requires an additional setup for migrations: Read more: https://pris.ly/d/database-comments
 /// This model contains row level security and requires additional setup for migrations. Visit https://pris.ly/d/row-level-security for more info.
 model BankAccount {
