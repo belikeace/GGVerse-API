@@ -19,6 +19,7 @@ import * as cloudinaryService from './services/cloudinaryService.js';
 import * as transactionProcessorService from './services/transactionProcessorService.js';
 import * as rivalRequestService from './services/rivalRequestService.js';
 import * as adminController from './controllers/adminController.js';
+import * as notificationController from './controllers/notificationController.js';
 import { extractClientIP } from './middleware/ipExtractor.js';
 import { geofence } from './middleware/geofence.js';
 import { adminAuth } from './middleware/adminAuth.js';
@@ -346,72 +347,12 @@ app.post('/paynetworx/withdraw', geofence, userService.authenticateToken, paynet
 app.post('/paynetworx/deposit', geofence, userService.authenticateToken, paynetworxService.processDepositWithBankAccount);
 
 
-// ─── Notifications endpoint ───────────────────────────────────────────────────
-// Aggregates rival requests and team invites into a unified alert feed.
-// No persistent notifications table yet — items are derived from live data.
+// ─── Notifications endpoints ──────────────────────────────────────────────────
+// Get paginated notifications with LinkedIn-style read tracking
+app.get('/user/notifications', userService.authenticateToken, notificationController.getNotifications);
 
-app.get('/user/notifications', userService.authenticateToken, async (req, res) => {
-  const userId = req.user.id;
-  try {
-    const notifications = [];
-
-    // 1. Pending rival requests received by this user
-    const rivalResult = await rivalRequestService.getReceivedRivalRequests(userId, 'pending');
-    if (rivalResult.success && rivalResult.requests?.length > 0) {
-      rivalResult.requests.forEach(r => {
-        notifications.push({
-          id: r.id * 10000 + 1,
-          type: 'rival_request',
-          title: 'RIVAL REQUEST',
-          body: `${r.sender.username} wants to be your rival.`,
-          read: false,
-          createdAt: r.createdAt,
-          data: {
-            requestId: r.id,
-            senderId: r.senderId,
-            opponentName: r.sender.username,
-          },
-        });
-      });
-    }
-
-    // 2. Pending team invites
-    const pendingInvites = await prisma.TeamMember.findMany({
-      where: { UserId: userId, Status: 'pending' },
-      include: { Teams: { select: { id: true, Name: true } } },
-      orderBy: { createdAt: 'desc' },
-    });
-    pendingInvites.forEach(invite => {
-      notifications.push({
-        id: invite.id * 10000 + 2,
-        type: 'team_invite',
-        title: 'TEAM INVITE',
-        body: `You have been invited to join ${invite.Teams?.Name ?? 'a team'}.`,
-        read: false,
-        createdAt: invite.createdAt,
-        data: { teamId: invite.Teams?.id },
-      });
-    });
-
-    // Sort newest first
-    notifications.sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt));
-
-    return res.status(200).json({ notifications });
-  } catch (error) {
-    console.error('Error fetching notifications:', error);
-    return res.status(200).json({ notifications: [] });
-  }
-});
-
-// Mark a single notification as read (no-op until a notifications table is added)
-app.patch('/user/notifications/:id/read', userService.authenticateToken, (req, res) => {
-  return res.status(200).json({ success: true });
-});
-
-// Mark all notifications as read (no-op until a notifications table is added)
-app.patch('/user/notifications/read-all', userService.authenticateToken, (req, res) => {
-  return res.status(200).json({ success: true });
-});
+// Mark all notifications as viewed (LinkedIn-style)
+app.patch('/user/notifications/mark-all-viewed', userService.authenticateToken, notificationController.markAllAsViewed);
 
 const server = app.listen(PORT, () => {
   console.log(`Server is running on ${PORT}`);

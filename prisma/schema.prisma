@@ -216,6 +216,7 @@ model Users {
   createdAt                                 DateTime?               @default(now()) @db.Timestamptz(6)
   RankScore                                 Int?                    @default(0)
   ip                                        String?
+  lastViewedAlertsAt                        DateTime?               @db.Timestamptz(6)
   BankAccount                               BankAccount[]
   Challenge_Participant                     Challenge_Participant[]
   Challenge_Requests                        Challenge_Requests[]
